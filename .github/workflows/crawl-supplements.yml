@@ -1,0 +1,61 @@
+name: 02 보충제 가격 수집
+
+on:
+  schedule:
+    # 약 5분 간격 실행
+    - cron: "*/5 * * * *"
+  workflow_dispatch:
+
+concurrency:
+  group: supplement-price-crawler
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+
+jobs:
+  crawl:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+
+    defaults:
+      run:
+        working-directory: worker
+
+    steps:
+      - name: 저장소 체크아웃
+        uses: actions/checkout@v4
+
+      - name: Node.js 설정
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: worker/package-lock.json
+
+      - name: 의존성 설치
+        run: npm ci --no-audit --no-fund
+
+      - name: 커서 캐시 복원
+        uses: actions/cache/restore@v4
+        with:
+          path: worker/.cache/supplement-cursor.json
+          key: supplement-cursor-${{ github.run_id }}-${{ github.run_attempt }}
+          restore-keys: |
+            supplement-cursor-
+
+      - name: 보충제 가격 수집 실행
+        run: node src/crawlSupplements.js
+        env:
+          COUPANG_ACCESS_KEY: ${{ secrets.COUPANG_ACCESS_KEY }}
+          COUPANG_SECRET_KEY: ${{ secrets.COUPANG_SECRET_KEY }}
+          SUPABASE_URL: ${{ secrets.SUPABASE_URL }}
+          SUPABASE_SERVICE_ROLE_KEY: ${{ secrets.SUPABASE_SERVICE_ROLE_KEY }}
+          CURSOR_FILE_PATH: .cache/supplement-cursor.json
+
+      - name: 커서 캐시 저장
+        if: always()
+        uses: actions/cache/save@v4
+        with:
+          path: worker/.cache/supplement-cursor.json
+          key: supplement-cursor-${{ github.run_id }}-${{ github.run_attempt }}

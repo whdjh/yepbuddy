@@ -1,9 +1,9 @@
 name: 01 쿠팡 가격 추적
 
 on:
-  schedule:
-    # 30분마다 실행
-    - cron: "*/30 * * * *"
+  # 새 보충제 수집기(crawl-supplements.yml) 전환에 따라 중복 호출 방지를 위해 예약 비활성화
+  # schedule:
+  #   - cron: "*/30 * * * *"
   workflow_dispatch:
 
 concurrency:
