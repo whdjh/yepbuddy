@@ -2,7 +2,7 @@
 
 쿠팡 파트너스 상품 가격을 주기적으로 확인해 Supabase에 일별 이력으로 저장하고, 모바일 앱의 가격대 판정과 가격 추이 그래프로 연결하는 워커입니다.
 
-현재 코드는 기존 `protein_prices_daily`를 사용합니다. 모바일 앱은 `yb_` 테이블과 RPC로 전환했으며, 아래 기존 구현을 새 앱용 수집기로 전환하는 작업은 아직 완료하지 않았습니다.
+현재 새 보충제 가격 수집기([src/crawlSupplements.js](./src/crawlSupplements.js), [crawl-supplements.yml](../.github/workflows/crawl-supplements.yml))가 `yb_supplement_prices_daily` 테이블에 KST 일일 최저가를 수집하도록 구현되어 있습니다. 기존 `protein_prices_daily` 기반 레거시 트래커([trackers/](./trackers/))는 중복 호출 방지를 위해 예약 실행을 비활성화했습니다.
 
 ## 전체 아키텍처
 
@@ -76,53 +76,25 @@ if (p50 != null && Number.isFinite(p50) && p50 > 0) {
 - 같은 날의 중간 가격은 덮어쓰므로 일중 가격 변화는 보존하지 않음
 - 차트는 관측 순서를 사용하므로 누락된 날짜 사이의 실제 시간 간격을 표현하지 않음
 
-## 보충제 수집기 전환 — 미구현
+## 보충제 수집기 (`yb_supplement_prices_daily`)
 
-2026-10-11 기준 쿠팡 API는 미발급이며, 새 수집기 실행·예약은 시작하지 않았다. API 발급 후 아래 규칙으로 구현한다. 커밋은 사용자가 진행한다.
+2026-12-14부터 새 보충제 가격 수집기([src/crawlSupplements.js](./src/crawlSupplements.js))와 GitHub Actions 워크플로([crawl-supplements.yml](../.github/workflows/crawl-supplements.yml))를 사용한다.
 
-### 현재 DB와 과거 가격
+### 실행 및 테스트
 
-현재 연결된 기존 공용 DB에 `yb_supplements`, `yb_supplement_prices_daily`, `yb_supplement_topic`과 읽기 RPC 2개를 적용했다. 다른 서비스의 DB 객체는 변경하지 않는다.
+```bash
+cd worker
+npm test                                    # 단위 테스트 (6개 시나리오)
+DRY_RUN=1 node src/crawlSupplements.js      # DB 저장 없이 전체 순회 점검
+SINGLE_TARGET_ID=1 DRY_RUN=1 node src/crawlSupplements.js  # 단일 제품 점검
+```
 
-- 앱 계약: [프로틴 기능서](../mobile/docs/page/10_protein.md), [Entities 가이드](../mobile/src/entities/README.md).
-- RLS 활성화, 앱 역할은 읽기 전용. `service_role`은 제품 읽기와 가격 읽기·INSERT·UPDATE가 가능하고 제품 쓰기·가격 DELETE는 불가하다.
+### 구현된 수집 규칙
 
-아래 중량·스쿱·단백질의 단위는 g다. ID는 실제 `supplement_id`이며 ID 9의 공백을 메우지 않는다.
-
-| ID | 제품 | topic | 맛 | 중량 | 스쿱 | 단백질 | 수집 여부 |
-| --- | --- | --- | --- | ---: | ---: | ---: | --- |
-| 1 | 머슬팜 컴뱃 울트라 웨이 | wpc | 초콜릿밀크 | 2270 | 34 | 24 | 대상 |
-| 2 | 신타6 | wpc | 초콜릿 밀크셰이크 | 2270 | 47 | 22 | 대상 |
-| 3 | 신타6 아이솔레이트 | wpi | 초콜릿 밀크쉐이크 | 1820 | 38 | 25 | 대상 |
-| 4 | 다이마타이즈 엘리트 | wpc | 리치 초콜릿 | 2300 | 36 | 25 | 대상 |
-| 5 | 옵티멈 플래티넘 하이드로 웨이 | wpi | 초콜릿 | 1640 | 41 | 30 | 대상 |
-| 6 | 옵티멈 골드 스탠다드 웨이 | wpc | 더블 리치 초코맛 | 2270 | 31 | 24 | 대상 |
-| 7 | 올맥스 크레아틴 | creatine | 무맛 | 1000 | NULL | NULL | 대상 |
-| 8 | 올맥스 베타알라닌 | beta-alanine | 무맛 | 400 | NULL | NULL | 대상 |
-| 10 | 마이프로틴 임팩트 웨이프로틴 | wpc | 무맛 | 5000 | 30 | 23 | 제외 |
-| 11 | 마이프로틴 임팩트 아이솔레이트 | wpi | 무맛 | 5000 | 30 | 26 | 제외 |
-
-- 초기 과거 가격 이력은 KST 날짜 기준으로 적재되어 있으며 `min_price_first_observed_at`, `url`은 `NULL`이다.
-- ID 1~8의 설명은 빈 문자열, 맛 평가는 빈 배열이다. 설명은 사용자가 제공해야 한다.
-- ID 10·11에는 설명 `가성비, 월과 일이 같을때 세일, 공휴일에 가끔 세일`과 동일한 맛 평가 31개(T1 6개·T2 11개·T3 14개)를 저장했다. 가격 수집·표시에서 제외하며 구매 URL은 [purchaseLinks.ts](../mobile/src/entities/protein/model/purchaseLinks.ts)에 있다.
-
-### 구현할 수집 규칙
-
-- 대상 ID 1~8을 Worker의 고정 `{ supplementId, keyword }` 배열로 관리한다. DB에 추적 플래그를 추가하지 않고 검색어를 제품 필드로 자동 조합하지 않는다.
-- 제품·맛·용량이 모두 일치하는 SKU만 인정한다. 판매자는 달라도 되지만 여러 통·세트는 제외한다. 묶음 가격 환산과 추정 할인율을 적용하지 않는다.
-- 날짜는 `Asia/Seoul`, 유일 키는 `(supplement_id, observed_date)`다. 오늘 행이 없으면 삽입하고 더 낮은 가격일 때만 가격·최초 관측 시각·URL을 원자적으로 함께 갱신한다. 같거나 높은 가격은 모든 값을 유지한다.
-- 최초 관측 시각은 수집기가 그날의 최저가를 처음 발견한 시각이다. 실제 쿠팡 가격 변경 시각으로 해석하지 않는다.
-- Search에서 유효 후보의 최저가를 선택해 오늘 DB 가격과 비교한다. 새 행이거나 더 싼 경우에만 Deeplink를 호출하여 파트너스 URL과 함께 저장한다. Deeplink 실패 시 처리 방식은 구현 전에 결정한다.
-- 목표 예약은 약 5분 간격, concurrency 그룹은 `supplement-price-crawler`, `cancel-in-progress: false`다. 기존 30분 Workflow에는 아직 적용하지 않았다.
-- 실행당 최대 45회 요청 시도, 호출 사이 최소 1,500ms를 적용한다. Search·Deeplink와 실패한 요청도 시도 전에 횟수를 증가시키며 46번째 요청은 보내지 않는다. 이는 자체 안전값이며 공식 제한의 시간·계정 범위는 따로 확인해야 한다.
-- API 실패나 호출 한도 도달 시 즉시 재시도하지 않는다. 처리하지 못한 현재 제품의 cursor를 저장하고 종료한 뒤 다음 예약 실행에서 해당 제품부터 원형 순회한다.
-- Cursor는 `targets`의 0부터 시작하는 index다. 대상 순서를 고정하고 새 제품은 뒤에 추가한다. DB가 아닌 GitHub Actions 쪽에 실행 간 영구 저장하며, 환경변수 선언만으로 값이 유지된다고 가정하지 않는다. 구체적인 저장 수단은 미정이다.
-
-### 재개 순서와 남은 확인
-
-1. API 발급과 실제 호출 제한을 확인하고 SKU별 검색어·가격 필드·필터, 후보 없음·Deeplink 실패·DB 실패·cursor 저장 실패 시 처리와 cursor 영구 저장 수단을 정한다.
-2. 제품 하나로 검색부터 일일 최저가 저장까지 검증한 뒤 8개 원형 순회와 예약으로 확대한다. 낮은 가격의 동시 갱신, 동일·높은 가격의 값 보존, KST 자정, SKU 판별, 46번째 호출 차단, 실패 후 재개를 확인한다.
-3. 기존 [Workflow](../.github/workflows/crawl-coupang.yml), tracker 및 외부 예약의 활성 여부·중복 호출을 확인한다. 기존 코드는 UTC 날짜·최종값 upsert·일부 묶음 환산을 사용하므로 새 규칙에 그대로 재사용하지 않는다. 마이프로틴 세일 알림은 별도 기능이다.
-4. 직접 수집 시작일을 기록하고 일별 가격 수집 및 앱 표시를 확인한다.
-5. 앱의 iOS/Android 화면·테마·접근성·구매 링크와 배포를 확인한다. 실기기와 배포는 아직 미확인이다.
-6. 구버전 앱의 기존 테이블·RPC 의존성과 복구 방법을 확인한 뒤 기존 수집기·DB 객체 정리를 별도 진행한다. 현재 파일 정리는 DB 삭제나 프로젝트 설정 변경의 승인이 아니다.
+- **대상 관리**: [src/targets.js](./src/targets.js)에서 프로틴 4종(ID 1·2·4·6)을 고정 배열로 관리한다. ID 10·11(마이프로틴)은 수집에서 제외한다.
+- **SKU 매칭 ([src/skuMatcher.js](./src/skuMatcher.js))**: 제품·맛·용량이 모두 일치하는 단일 통 SKU만 인정한다. 여러 통·세트·바·쉐이커 등은 제외하며 묶음 가격 환산과 추정 할인율을 적용하지 않는다.
+- **일일 최저가 저장 ([src/priceStore.js](./src/priceStore.js))**: 날짜는 `Asia/Seoul`(KST), 유일 키는 `(supplement_id, observed_date)`다. 오늘 행이 없으면 삽입하고, 기존 가격보다 더 낮을 때만 가격·최초 관측 시각·URL을 조건부 UPDATE(`price > newPrice`)로 원자적 갱신한다. 같거나 높은 가격은 모든 값을 유지한다.
+- **Deeplink 최적화**: Search 결과의 유효 후보 최저가가 새 행이거나 오늘 DB 가격보다 낮을 때만 Deeplink API를 호출한다. 일반 Deeplink 실패 시 Search 응답에 유효한 쿠팡 파트너스 URL이 있으면 대체하고, 없으면 해당 갱신을 건너뛴다.
+- **호출 제한 ([src/rateLimiter.js](./src/rateLimiter.js))**: 실행당 최대 **45회** 요청 시도, 호출 간격 최소 **1,500ms**를 적용한다. Search·Deeplink·실패 요청 모두 시도 전에 카운트하며 46번째 요청은 전송 전에 차단한다.
+- **커서 및 원형 순회 ([src/cursorStore.js](./src/cursorStore.js))**: API 실패(429/오류) 또는 호출 한도 도달 시 즉시 재시도하지 않고 미처리 현재 제품의 0-based index를 `.cache/supplement-cursor.json`에 저장한 뒤 종료한다. GitHub Actions에서는 `actions/cache/restore` + `actions/cache/save` (`if: always()`)로 실행 간 커서를 영구 보관하며, 다음 실행에서 해당 제품부터 원형 순회한다.
+- **예약 실행 ([crawl-supplements.yml](../.github/workflows/crawl-supplements.yml))**: 5분 간격(`*/5 * * * *`), concurrency 그룹 `supplement-price-crawler` (`cancel-in-progress: false`). 기존 [crawl-coupang.yml](../.github/workflows/crawl-coupang.yml)의 30분 예약은 중복 호출 방지를 위해 비활성화했다.
